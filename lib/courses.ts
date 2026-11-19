@@ -476,8 +476,8 @@ export const courses: Course[] = [
   {
     slug: "powder-ombre-shading-certification-course",
     title: "Powder Ombre Shading Certification Course",
-    price: "$995.00",
-    duration: "1 Day",
+    price: "$1,499.00",
+    duration: "3 Day",
     level: "Level 1",
     language: "English",
     category: "pmu",
