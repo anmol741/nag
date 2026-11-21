@@ -194,18 +194,19 @@ interface WcOrder {
   meta_data?: WcMeta[];
 }
 
-function mapAddress(raw: WcAddress): Address {
+function mapAddress(raw: Partial<WcAddress> | null | undefined): Address {
+  const a = raw ?? {};
   return {
-    firstName: raw.first_name,
-    lastName: raw.last_name,
-    company: raw.company || undefined,
-    addressLine1: raw.address_1,
-    addressLine2: raw.address_2 || undefined,
-    city: raw.city,
-    province: raw.state,
-    postalCode: raw.postcode,
-    country: raw.country,
-    phone: raw.phone || undefined,
+    firstName: a.first_name ?? "",
+    lastName: a.last_name ?? "",
+    company: a.company || undefined,
+    addressLine1: a.address_1 ?? "",
+    addressLine2: a.address_2 || undefined,
+    city: a.city ?? "",
+    province: a.state ?? "",
+    postalCode: a.postcode ?? "",
+    country: a.country ?? "",
+    phone: a.phone || undefined,
   };
 }
 

@@ -28,29 +28,50 @@ const emptyAddress: AddressFormValues = {
   phone: "",
 };
 
-function toFormValues(address?: {
-  firstName: string;
-  lastName: string;
-  company?: string;
-  addressLine1: string;
-  addressLine2?: string;
-  city: string;
-  province: string;
-  postalCode: string;
-  phone?: string;
-}): AddressFormValues {
+type InitialAddress = {
+  firstName?: string | null;
+  lastName?: string | null;
+  company?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  province?: string | null;
+  postalCode?: string | null;
+  phone?: string | null;
+} | null;
+
+function toFormValues(address?: InitialAddress): AddressFormValues {
   if (!address) return emptyAddress;
   return {
-    firstName: address.firstName,
-    lastName: address.lastName,
+    firstName: address.firstName ?? "",
+    lastName: address.lastName ?? "",
     company: address.company ?? "",
-    addressLine1: address.addressLine1,
+    addressLine1: address.addressLine1 ?? "",
     addressLine2: address.addressLine2 ?? "",
-    city: address.city,
-    province: address.province,
-    postalCode: address.postalCode,
+    city: address.city ?? "",
+    province: address.province ?? "",
+    postalCode: address.postalCode ?? "",
     phone: address.phone ?? "",
   };
+}
+
+/** WooCommerce returns an all-empty shipping object when none was ever saved. */
+function hasAddress(values: AddressFormValues): boolean {
+  return Boolean(values.addressLine1.trim() || values.city.trim() || values.postalCode.trim());
+}
+
+// Phone is excluded: older WooCommerce versions don't persist a shipping phone,
+// which would otherwise make an identical address look "different".
+const COMPARED_FIELDS = ["firstName", "lastName", "company", "addressLine1", "addressLine2", "city", "province", "postalCode"] as const;
+
+function normalize(value: string): string {
+  return value.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function sameAddress(a: AddressFormValues, b: AddressFormValues): boolean {
+  return COMPARED_FIELDS.every((key) =>
+    key === "postalCode" ? normalize(a[key]).replace(/ /g, "") === normalize(b[key]).replace(/ /g, "") : normalize(a[key]) === normalize(b[key])
+  );
 }
 
 type Status = "idle" | "saving" | "saved" | "error" | "unavailable";
@@ -59,13 +80,17 @@ export default function AddressesForm({
   initialBilling,
   initialShipping,
 }: {
-  initialBilling?: Parameters<typeof toFormValues>[0];
-  initialShipping?: Parameters<typeof toFormValues>[0];
+  initialBilling?: InitialAddress;
+  initialShipping?: InitialAddress;
 }) {
   const router = useRouter();
-  const [billing, setBilling] = useState<AddressFormValues>(toFormValues(initialBilling));
-  const [shipping, setShipping] = useState<AddressFormValues>(toFormValues(initialShipping ?? initialBilling));
-  const [sameAsBilling, setSameAsBilling] = useState(true);
+  const initialBillingValues = toFormValues(initialBilling);
+  const savedShippingValues = toFormValues(initialShipping);
+  const hasSeparateShipping = hasAddress(savedShippingValues) && !sameAddress(savedShippingValues, initialBillingValues);
+  const [billing, setBilling] = useState<AddressFormValues>(initialBillingValues);
+  // No saved shipping yet → prefill from billing so unchecking starts from something useful.
+  const [shipping, setShipping] = useState<AddressFormValues>(hasAddress(savedShippingValues) ? savedShippingValues : initialBillingValues);
+  const [sameAsBilling, setSameAsBilling] = useState(!hasSeparateShipping);
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
