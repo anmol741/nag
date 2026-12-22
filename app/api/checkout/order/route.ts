@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { forbiddenOriginResponse, requireSession, tooManyRequestsResponse } from "@/lib/server/require-session";
 import { verifySameOrigin } from "@/lib/server/csrf";
 import { checkRateLimit } from "@/lib/server/rate-limit";
-import { placeOrder, verifyLinesAreInCatalogue } from "@/lib/server/checkout";
+import { placeOrder, rejectPlacedOrder, verifyLinesAreInCatalogue } from "@/lib/server/checkout";
 import {
   parseCanadianAddress,
   parseCheckoutLines,
@@ -87,8 +87,21 @@ export async function POST(request: Request) {
   });
 
   if (result.ok) {
+    // Never report success for an order that isn't provably this submit's
+    // (e.g. a stale previous order returned by the bridge).
+    const rejection = rejectPlacedOrder(result.data, { idempotencyKey, expectedTotal });
+    if (rejection) {
+      console.error(`[checkout] bridge returned an unusable order: ${rejection}`);
+      return NextResponse.json(
+        { error: "We couldn't confirm your new order, so it wasn't completed. Your cart has been kept — please try again or contact us.", code: "order_unconfirmed" },
+        { status: 502, headers: NO_STORE }
+      );
+    }
     return NextResponse.json({ ok: true, order: result.data }, { headers: NO_STORE });
   }
+  console.error(
+    `[checkout] order creation failed: ${result.reason}${result.reason === "rejected" ? ` (code=${result.code}, status=${result.status})` : ""}`
+  );
   if (result.reason === "rejected") {
     // e.g. nag_total_changed, nag_stock, nag_coupon_invalid, nag_order_in_progress, nag_account_not_ready
     const status = result.code === "nag_order_in_progress" ? 409 : result.status >= 500 ? 502 : result.status === 403 ? 403 : 409;

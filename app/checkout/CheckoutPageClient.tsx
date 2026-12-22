@@ -345,10 +345,11 @@ export default function CheckoutPageClient({
         fieldErrors?: Record<string, string>;
         loggedOut?: boolean;
       };
-      if (res.ok && data.ok && data.order) {
+      const newOrderId = data.order?.orderId;
+      if (res.ok && data.ok && typeof newOrderId === "number" && Number.isSafeInteger(newOrderId) && newOrderId > 0) {
         clearCart();
         forgetIdempotencyKeys();
-        router.push(`/account/orders/${data.order.orderId}?placed=1`);
+        router.push(`/account/orders/${newOrderId}?placed=1`);
         return;
       }
       if (data.loggedOut) {

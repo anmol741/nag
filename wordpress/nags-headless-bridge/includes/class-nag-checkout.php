@@ -392,12 +392,40 @@ class Nag_Checkout {
 		}
 	}
 
-	/** Finds an order this customer already placed with this idempotency key. */
+	/** Transient that maps (customer, idempotency key) → the order it created. */
+	private static function key_transient( $user_id, $key ) {
+		return 'nag_order_key_' . md5( $user_id . '|' . $key );
+	}
+
+	/** True only when $order belongs to this customer AND was created with exactly this idempotency key. */
+	private static function order_has_key( $order, $user_id, $key ) {
+		return $order instanceof WC_Order
+			&& (int) $order->get_customer_id() === (int) $user_id
+			&& hash_equals( (string) $key, (string) $order->get_meta( '_nag_idempotency_key', true ) );
+	}
+
+	/**
+	 * Finds an order this customer already placed with this idempotency key.
+	 *
+	 * Every candidate is re-checked with order_has_key(): depending on the
+	 * WooCommerce version and order storage (HPOS vs posts), wc_get_orders()
+	 * can silently ignore 'meta_query' and return the customer's newest
+	 * order instead — which previously made a brand-new checkout "succeed"
+	 * by returning an old (even cancelled) order without creating one.
+	 */
 	private static function find_by_key( $user_id, $key ) {
+		$mapped = absint( get_transient( self::key_transient( $user_id, $key ) ) );
+		if ( $mapped ) {
+			$order = wc_get_order( $mapped );
+			if ( self::order_has_key( $order, $user_id, $key ) ) {
+				return $order;
+			}
+		}
+
 		$ids = wc_get_orders(
 			array(
 				'customer_id' => $user_id,
-				'limit'       => 1,
+				'limit'       => 10,
 				'return'      => 'ids',
 				'status'      => array_keys( wc_get_order_statuses() ),
 				'meta_query'  => array( // phpcs:ignore WordPress.DB.SlowDBQuery
@@ -408,16 +436,24 @@ class Nag_Checkout {
 				),
 			)
 		);
-		return $ids ? wc_get_order( $ids[0] ) : null;
+		foreach ( (array) $ids as $id ) {
+			$order = wc_get_order( $id );
+			if ( self::order_has_key( $order, $user_id, $key ) ) {
+				return $order;
+			}
+		}
+		return null;
 	}
 
-	private static function placed( WC_Order $order, $duplicate ) {
+	private static function placed( WC_Order $order, $duplicate, $key ) {
 		return array(
-			'orderId'     => $order->get_id(),
-			'orderNumber' => (string) $order->get_order_number(),
-			'total'       => wc_format_decimal( (float) $order->get_total(), 2 ),
-			'status'      => $order->get_status(),
-			'duplicate'   => (bool) $duplicate,
+			'orderId'        => $order->get_id(),
+			'orderNumber'    => (string) $order->get_order_number(),
+			'total'          => wc_format_decimal( (float) $order->get_total(), 2 ),
+			'status'         => $order->get_status(),
+			'duplicate'      => (bool) $duplicate,
+			// Echoed back so the storefront can confirm this order belongs to this submit.
+			'idempotencyKey' => (string) $key,
 		);
 	}
 
@@ -449,7 +485,7 @@ class Nag_Checkout {
 		// Duplicate protection, part 1: an order already exists for this key.
 		$existing = self::find_by_key( $user_id, $key );
 		if ( $existing ) {
-			return self::placed( $existing, true );
+			return self::placed( $existing, true, $key );
 		}
 
 		// Part 2: an atomic lock (add_option fails if the row exists) so two
@@ -466,7 +502,7 @@ class Nag_Checkout {
 		try {
 			$existing = self::find_by_key( $user_id, $key );
 			if ( $existing ) {
-				return self::placed( $existing, true );
+				return self::placed( $existing, true, $key );
 			}
 
 			$quote = self::build( $p, $billing, $shipping );
@@ -552,6 +588,7 @@ class Nag_Checkout {
 				$order->update_meta_data( '_nag_local_pickup', 'yes' );
 			}
 			$order->save();
+			set_transient( self::key_transient( $user_id, $key ), $order_id, 2 * DAY_IN_SECONDS );
 
 			do_action( 'woocommerce_checkout_order_processed', $order_id, $data, $order );
 
@@ -560,7 +597,7 @@ class Nag_Checkout {
 			// new-order emails as part of that status change.
 			$gateway->process_payment( $order_id );
 
-			return self::placed( wc_get_order( $order_id ), false );
+			return self::placed( wc_get_order( $order_id ), false, $key );
 		} finally {
 			self::end();
 			delete_option( $lock );

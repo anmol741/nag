@@ -87,6 +87,38 @@ export interface PlacedOrder {
   status: string;
   /** True when this idempotency key had already produced an order (a retried/double-clicked submit) — the original order is returned, no new one is created. */
   duplicate: boolean;
+  /** The idempotency key the order was created with, echoed by the bridge so the storefront can confirm the order belongs to this submit. */
+  idempotencyKey: string;
+}
+
+const UNUSABLE_ORDER_STATUSES = new Set(["cancelled", "failed", "refunded", "trash", "checkout-draft"]);
+
+function toCents(value: unknown): number | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) : null;
+}
+
+/**
+ * Confirms the bridge really returned the order created by THIS submit:
+ * a positive order ID, the same idempotency key, a live status, and the
+ * total the customer agreed to. Anything else (a stale or missing order ID,
+ * an old cancelled order, a different amount) is treated as a failure, so
+ * the storefront never shows success or clears the cart for it.
+ * Returns null when the order is acceptable, otherwise a log-safe reason.
+ */
+export function rejectPlacedOrder(order: unknown, req: Pick<PlaceOrderRequest, "idempotencyKey" | "expectedTotal">): string | null {
+  if (!order || typeof order !== "object") return "missing order payload";
+  const o = order as Partial<Record<keyof PlacedOrder, unknown>>;
+  if (typeof o.orderId !== "number" || !Number.isSafeInteger(o.orderId) || o.orderId <= 0) return "missing or invalid orderId";
+  if (typeof o.idempotencyKey !== "string" || o.idempotencyKey.toLowerCase() !== req.idempotencyKey.toLowerCase()) {
+    return `idempotency key mismatch (order ${o.orderId})`;
+  }
+  if (typeof o.status !== "string" || UNUSABLE_ORDER_STATUSES.has(o.status)) return `unusable status "${String(o.status)}" (order ${o.orderId})`;
+  const total = toCents(o.total);
+  const expected = toCents(req.expectedTotal);
+  if (total === null || expected === null || total !== expected) return `total mismatch (order ${o.orderId})`;
+  return null;
 }
 
 export async function placeOrder(customerId: string, req: PlaceOrderRequest): Promise<BridgeResult<PlacedOrder>> {
