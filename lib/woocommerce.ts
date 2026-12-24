@@ -651,10 +651,26 @@ export async function searchProducts(query: string, params: Omit<GetProductsPara
   return getProducts({ ...params, search: trimmed });
 }
 
-/** Fetches WooCommerce's related products for a given product ID. */
+/**
+ * Fetches WooCommerce's related products for a given product ID.
+ *
+ * Related products are an optional extra on the product page, so any failure
+ * here returns [] instead of throwing. This matters in practice: the Store
+ * API answers `related=<id>` with HTTP 404 ("The related product ID is
+ * invalid or the product is not visible") for products WooCommerce doesn't
+ * consider catalog-visible — e.g. a newly created product, or one whose
+ * catalog visibility is "hidden"/"search" — even though the same product
+ * loads fine by slug. Letting that 404 propagate turned the whole product
+ * page into a 500 (seen with product 21369).
+ */
 export async function getRelatedProducts(productId: string, limit = 4): Promise<Product[]> {
-  const { data } = await wooRequest<WooCommerceProduct[]>("/products", { related: productId, per_page: limit });
-  return excludeGlyMed(asProductArray(data, "getRelatedProducts").map(mapWooProductToProduct));
+  try {
+    const { data } = await wooRequest<WooCommerceProduct[]>("/products", { related: productId, per_page: limit });
+    return excludeGlyMed(asProductArray(data, "getRelatedProducts").map(mapWooProductToProduct));
+  } catch (error) {
+    console.warn(`[woocommerce] related products unavailable for product ${productId}; rendering without them.`, error instanceof Error ? error.message : error);
+    return [];
+  }
 }
 
 /**
